@@ -1,0 +1,40 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: docker build -t ork-mcp .
+      - name: The container starts and answers
+        run: |
+          docker run -d --name ork-mcp --read-only --tmpfs /tmp -v data:/data -p 127.0.0.1:8080:8080 \
+            -e MCP_PUBLIC_URL=https://mcp.example.org -e MCP_SECRET=0123456789abcdef0123456789abcdef \
+            -e IDP_CLIENT_ID=ci -e IDP_CLIENT_SECRET=ci -e ORK_API_KEY=ork_sk_test_ci ork-mcp
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/healthz || { docker logs ork-mcp; exit 1; }
