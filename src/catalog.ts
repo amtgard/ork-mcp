@@ -120,9 +120,9 @@ export class Catalog {
   }
 
   /** Operations matching the words of a query, best first. Words that few operations use count for more. */
-  search(query: string, filter: { tag?: string; writes: boolean }, limit: number): Operation[] {
+  search(query: string, filter: { tag?: string; writes: boolean; onlyGet?: boolean }, limit: number): Operation[] {
     const pool = this.#index.filter(
-      ({ op }) => !op.blocked && (filter.writes || op.readOnly) && (!filter.tag || op.tag === filter.tag),
+      ({ op }) => !op.blocked && (filter.writes || op.readOnly) && (!filter.onlyGet || op.method === 'get') && (!filter.tag || op.tag === filter.tag),
     );
     const terms = [...new Set(words(query))].map((term) => {
       const uses = pool.filter((e) => e.strong.has(term) || e.weak.has(term)).length;
@@ -189,6 +189,8 @@ export class Catalog {
   /** What a language model should not do for a player, and what text tools cannot carry. */
   #blocked(op: Operation): string | undefined {
     if (op.scopes.some((scope) => scope.startsWith('idp:'))) return 'it is for sign-in servers';
+    if (op.tag === 'Player conduct') return 'conduct records are kept to the website';
+    if (/dietary/i.test(op.id)) return 'diets and allergies are health data, kept to the website';
     if (op.scopes.includes('admin:write')) return 'ORK administrator changes are made on the website';
     if (/^\/v2\/(me\/)?sessions(\/|$)/.test(op.path)) return 'sign-in sessions are managed outside this server';
     if (op.raw['x-ork-audit'] === 'respondent' && !op.readOnly) return 'survey answers are given by the player, on the website';

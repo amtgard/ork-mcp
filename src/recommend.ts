@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { CallError } from './client.ts';
 import type { Identity } from './identity.ts';
 import { type Player, regulars, resolvePlayer } from './players.ts';
-import { answer, defined, fetchData, fold, id, named, type Row, Steps, type Toolkit, WRITE } from './toolkit.ts';
+import { answer, defined, fetchData, fold, id, named, otherwise, type Row, Steps, type Toolkit, WRITE } from './toolkit.ts';
 
 interface Award {
   kingdom_award_id: number;
@@ -18,7 +18,7 @@ export function registerRecommend(server: McpServer, kit: Toolkit, identity: Ide
     {
       title: 'Recommend players for awards',
       description:
-        'Recommend one or more players for awards, in the name of the signed-in player: "recommend Andy for a Rose for running the feast". The reason is published under their name, so use what the user said and never invent one; ask if they gave none. Nothing is sent until every name, award and rank is certain; otherwise the answer says what to settle. Any player may recommend. To support a recommendation that exists, use ork_write with createRecommendationSecond.',
+        'Recommend one or more players for awards, in the name of the signed-in player: "recommend Andy for a Rose for running the feast". The reason is published under their name, so use what the user said and never invent one; ask if they gave none. Nothing is sent until every name, award and rank is certain; otherwise the answer says what to settle. Any player may recommend. To support a recommendation that exists, ' + `${otherwise(kit, 'createRecommendationSecond')}.`,
       inputSchema: z.object({
         recommendations: z
           .array(
@@ -36,7 +36,7 @@ export function registerRecommend(server: McpServer, kit: Toolkit, identity: Ide
         monarchy_only: z.boolean().default(false).describe('Only the officers it is meant for may see it. For officers of the player\'s park or kingdom'),
         even_if_recommended: z.boolean().default(false).describe('Also send those that someone else has already recommended, once the user has said so'),
       }),
-      annotations: { ...WRITE, destructiveHint: false },
+      annotations: WRITE,
     },
     ({ recommendations, anonymous, monarchy_only, even_if_recommended }) =>
       answer(async () => {
@@ -120,7 +120,7 @@ async function settle(
     const near = all.filter((a) => fold(a.name).includes(fold(item.award))).map((a) => a.name);
     return `their kingdom has no award of that name. ${near.length ? `Close: ${near.slice(0, 10).join(', ')}` : 'Ask which award is meant'}`;
   }
-  if (others.length) return `their kingdom has ${others.length + 1} awards of that name. Use ork_write with createRecommendation and a kingdom_award_id`;
+  if (others.length) return `their kingdom has ${others.length + 1} awards of that name. To choose one, ${otherwise(kit, 'createRecommendation and a kingdom_award_id')}`;
   if (award.is_ladder && !item.rank) {
     const ladders = await fetchData<Row[]>(kit, 'listPlayerLadderProgress', { params });
     const held = ladders.find((ladder) => ladder.award_id === award.award_id);

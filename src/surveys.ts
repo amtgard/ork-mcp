@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
 import { CallError } from './client.ts';
-import { answer, fetchData, fold, id, type Row, Steps, type Toolkit, WRITE } from './toolkit.ts';
+import { answer, fetchData, fold, id, otherwise, type Row, Steps, type Toolkit, WRITE } from './toolkit.ts';
 
 const CHOICES = ['single', 'multi', 'dropdown', 'yesno', 'ranking', 'pairwise'] as const;
 const CONDITION_SOURCES = ['single', 'multi', 'dropdown', 'yesno'];
@@ -63,7 +63,7 @@ export function registerSurveys(server: McpServer, kit: Toolkit): void {
     {
       title: 'Create a survey',
       description:
-        'Create a survey with all its pages and questions, as a draft that nobody can answer yet. Agree the questions with the user first. The user reviews the draft on the website; opening it (ork_write with setSurveyStatus) locks its structure for good, so do that only when they ask. listSurveyScopes names the kingdoms and parks they may run a survey for.',
+        'Create a survey with all its pages and questions, as a draft that nobody can answer yet. Agree the questions with the user first. The user reviews the draft on the website; opening it locks its structure for good, so when they ask for that, ' + `${otherwise(kit, 'setSurveyStatus')}. ork_read with listSurveyScopes names the kingdoms and parks they may run a survey for.`,
       inputSchema: z.object({
         scope_type: z.enum(['ork', 'kingdom', 'park']).describe('Who runs it: all of Amtgard, a kingdom or a park'),
         scope_id: id('Kingdom or park').optional(),
@@ -75,7 +75,7 @@ export function registerSurveys(server: McpServer, kit: Toolkit): void {
         close_at: localTime('Scheduled close'),
         pages: z.array(page).min(1).max(30),
       }),
-      annotations: { ...WRITE, destructiveHint: false },
+      annotations: WRITE,
     },
     ({ scope_type, scope_id, title, pages, ...rest }) =>
       answer(async () => {

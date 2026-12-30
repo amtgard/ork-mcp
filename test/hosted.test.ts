@@ -177,6 +177,22 @@ test('two players never share a session, and a player who allows only reading ge
   }
 });
 
+test('a hosted server has no tool for any change there is, and meets the rules of the Claude directory', async (t) => {
+  const { signIn, connect } = await host(t);
+  const client = await connect((await signIn()).tokens.access_token!);
+  const { tools } = await client.listTools();
+  assert.ok(tools.some((tool) => tool.name === 'ork_remove_sign_in') && !tools.some((tool) => tool.name === 'ork_write'));
+  assert.doesNotMatch(JSON.stringify(tools) + client.getInstructions(), /ork_write/);
+  for (const { name, title, annotations } of tools) {
+    assert.ok(title && name.length <= 64, name);
+    assert.ok(annotations!.readOnlyHint === true || annotations!.destructiveHint === true, name);
+  }
+  const text = async (name: string, args: object) => ((await client.callTool({ name, arguments: { ...args } })) as any).content[0].text;
+  assert.match(await text('ork_read', { operation_id: 'queryReportsAwards', body: {} }), /not available here/);
+  assert.match(await text('ork_describe_operation', { operation_id: 'deleteEvent' }), /done on the ORK website/);
+  assert.doesNotMatch(await text('ork_find_operations', { query: 'delete event', limit: 50 }), /\[write/);
+});
+
 test('what is known of the player is kept between requests', async (t) => {
   const { signIn, connect, api } = await host(t);
   const client = await connect((await signIn()).tokens.access_token!);

@@ -1,8 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import { CallError } from './client.ts';
+import { CallError, type ParamValue } from './client.ts';
 import { render } from './render.ts';
-import { answer, day, defined, fetchData, fold, id, named, READ, type Row, skipRowsInput, Steps, type Toolkit, WRITE } from './toolkit.ts';
+import { answer, answerWith, day, defined, fetchData, fold, id, named, otherwise, READ, type Row, skipRowsInput, Steps, type Toolkit, WRITE } from './toolkit.ts';
+import { opens } from './views.ts';
 
 /** 200 is the most the API gives in one page. */
 const PAGE = 200;
@@ -47,18 +48,8 @@ export function registerCourts(server: McpServer, kit: Toolkit): void {
     ({ kingdom_id, park_id, award, skip_rows }) =>
       answer(async () => {
         if ((kingdom_id === undefined) === (park_id === undefined)) throw new CallError('Give either kingdom_id or park_id.');
-        const groups: Row[] = [];
-        let cursor: string | undefined;
-        for (let page = 0; page < MAX_PAGES; page++) {
-          const { body } = await kit.client.call(kit.catalog.get('listRecommendations'), {
-            params: defined({ kingdom_id, park_id, limit: PAGE, cursor }),
-          });
-          const { data, meta } = body as { data: Row[]; meta: { next_cursor: string | null } };
-          groups.push(...data);
-          cursor = meta.next_cursor ?? undefined;
-          if (!cursor) break;
-        }
-        const open = groups.filter((g) => !g.already_has && !g.covered_by_master && !g.is_legend && !g.is_snoozed && !g.is_dismissed);
+        const { groups, more } = await readRecommendations(kit, defined({ kingdom_id, park_id }));
+        const open = groups.filter(isOpen);
         const rows = open.filter((g) => !award || fold(g.award_name ?? '').includes(fold(award)));
         return render(
           {
@@ -66,7 +57,7 @@ export function registerCourts(server: McpServer, kit: Toolkit): void {
               columns: ['recommendation_id', 'player_id', 'persona', 'award', 'rank', 'others_in_support', 'waiting_since', 'on_court', 'passed_to_local', 'monarchy_only', 'reasons'],
               open: open.length,
               left_out: groups.length - open.length,
-              ...(cursor ? { incomplete: `Only the first ${groups.length} were read. Ask for one park at a time.` } : {}),
+              ...(more ? { incomplete: `Only the first ${groups.length} were read. Ask for one park at a time.` } : {}),
             },
             data: rows.map((g) => [
               g.recommendation_ids[0],
@@ -88,13 +79,26 @@ export function registerCourts(server: McpServer, kit: Toolkit): void {
       }),
   );
 
+  server.registerTool(
+    'ork_get_court',
+    {
+      title: 'Open a court',
+      description:
+        'One court and its running order: awards and notes with their ids, citations and status. Opens it as a list in which the user can reorder, reword and remove items. To find its court_id, use ork_read with listCourts. Only for those who manage courts there.',
+      inputSchema: z.object({ court_id: id('Court') }),
+      annotations: READ,
+      _meta: opens('court'),
+    },
+    ({ court_id }) => answerWith(() => court(kit, court_id)),
+  );
+
   if (!kit.config.writes) return;
   server.registerTool(
     'ork_plan_court',
     {
       title: 'Plan a court',
       description:
-        'Create a draft court with its whole running order, or add to the end of a court that exists (court_id). Awards and notes keep the order given. It grants nothing: awards are recorded only when the court is run. Agree the plan with the user first. To change one afterwards use ork_read with getCourt, then ork_write with updateCourtLine, deleteCourtLine or reorderCourtLines.',
+        'Create a draft court with its whole running order, or add to the end of a court that exists (court_id). Awards and notes keep the order given. It grants nothing: awards are recorded only when the court is run. Agree the plan with the user first. It opens the court as a list the user can reorder and edit.',
       inputSchema: z.object({
         court_id: id('Court').optional().describe('Add to this court. Otherwise give a name and a kingdom or park'),
         kingdom_id: id('Kingdom').optional().describe('For a kingdom court'),
@@ -104,10 +108,11 @@ export function registerCourts(server: McpServer, kit: Toolkit): void {
         occurrence_id: id('Event occurrence').optional().describe('The event it is held at'),
         agenda: z.array(agendaItem).min(1).max(100).describe('Top to bottom'),
       }),
-      annotations: { ...WRITE, destructiveHint: false },
+      annotations: WRITE,
+      _meta: opens('court'),
     },
     ({ court_id, agenda, ...header }) =>
-      answer(async () => {
+      answerWith(async () => {
         const { kingdom_id, park_id, name } = header;
         if (court_id ? Object.values(header).some((v) => v !== undefined) : !name || (kingdom_id === undefined) === (park_id === undefined)) {
           throw new CallError('Give court_id alone, or for a new court a name and either kingdom_id or park_id.');
@@ -145,7 +150,7 @@ export function registerCourts(server: McpServer, kit: Toolkit): void {
           );
         }
         const site = kit.config.baseUrl.replace(/\/api$/, '');
-        return [
+        const text = [
           `${existing ? 'Added to' : 'Draft'} court "${court.name}", court_id ${court.court_id}. No award has been granted.`,
           `Review and edit it: ${site}/orkui/index.php?Route=Court/detail/${court.court_id}`,
           outline.join('\n'),
@@ -155,9 +160,29 @@ export function registerCourts(server: McpServer, kit: Toolkit): void {
         ]
           .filter(Boolean)
           .join('\n\n');
+        return { text, data: { court_id: court.court_id } };
       }),
   );
+
+  registerCourtChanges(server, kit);
 }
+
+/** The recommendations of a kingdom or park, up to MAX_PAGES pages of them. */
+export async function readRecommendations(kit: Toolkit, scope: Record<string, ParamValue>): Promise<{ groups: Row[]; more: boolean }> {
+  const groups: Row[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { body } = await kit.client.call(kit.catalog.get('listRecommendations'), { params: defined({ ...scope, limit: PAGE, cursor }) });
+    const { data, meta } = body as { data: Row[]; meta: { next_cursor: string | null } };
+    groups.push(...data);
+    cursor = meta.next_cursor ?? undefined;
+    if (!cursor) break;
+  }
+  return { groups, more: cursor !== undefined };
+}
+
+/** Neither held already nor put aside by the Crown. */
+export const isOpen = (g: Row) => !g.already_has && !g.covered_by_master && !g.is_legend && !g.is_snoozed && !g.is_dismissed;
 
 /** The API body of an agenda item, or what is wrong with it. */
 async function resolve(kit: Toolkit, item: Item, awards: Award[]): Promise<Record<string, unknown> | string> {
@@ -188,9 +213,118 @@ async function resolve(kit: Toolkit, item: Item, awards: Award[]): Promise<Recor
     const near = awards.filter((a) => fold(a.name).includes(fold(item.award!))).map((a) => a.name);
     return `This kingdom has no award "${item.award}".${near.length ? ` Close: ${near.slice(0, 10).join(', ')}.` : ' listKingdomAwardOptions lists them.'}`;
   }
-  if (others.length) return `This kingdom has ${others.length + 1} awards named "${award.name}". Use ork_write with createCourtLine and a kingdom_award_id.`;
+  if (others.length) return `This kingdom has ${others.length + 1} awards named "${award.name}". To choose one, ${otherwise(kit, 'createCourtLine and a kingdom_award_id')}.`;
   if (award.is_ladder && !item.rank) return `${award.name} is a ladder award: say which rank.`;
   return { recipient_id: item.recipient_id, kingdom_award_id: award.kingdom_award_id, rank: item.rank ?? 0, ...texts };
+}
+
+/** A court as its screen shows it. Scroll and regalia makers, and the reasons of confidential recommendations, stay on the website. */
+async function court(kit: Toolkit, court_id: number): Promise<{ text: string; data: Row }> {
+  const found = await fetchData(kit, 'getCourt', { params: { court_id } });
+  const items: Row[] = [
+    ...(found.lines as Row[]).map((l) => ({
+      type: 'line',
+      id: l.line_id,
+      sort: l.sort_order,
+      title: l.recipient_persona ?? 'Nobody yet',
+      award: `${l.award_name ?? 'Award'}${l.rank ? ` ${l.rank}` : ''}`,
+      citation: l.public_comment ?? '',
+      reason: l.rec_monarchy_only || l.public_comment || l.public_comment_cleared ? '' : (l.rec_reason ?? ''),
+      status: l.status,
+    })),
+    ...(found.notes as Row[]).map((n) => ({ type: 'note', id: n.court_note_id, sort: n.sort_order, title: n.title, details: n.details ?? '' })),
+  ].sort((a, b) => a.sort - b.sort);
+  const data = {
+    court_id,
+    name: found.name,
+    date: found.court_date,
+    status: found.status,
+    place: found.park_name ?? found.kingdom_name,
+    can_write: kit.config.writes && found.status !== 'complete',
+    items: items.map(({ sort: _sort, ...item }) => item),
+  };
+  const lines = items.map((item, i) =>
+    item.type === 'note'
+      ? `${i + 1}. ${item.title} [note ${item.id}]`
+      : `${i + 1}. ${item.title}: ${item.award} [line ${item.id}, ${item.status}]${item.citation ? ` "${clip(item.citation)}"` : ''}`,
+  );
+  return {
+    text: `${found.name}, court_id ${court_id}, ${found.court_date ?? 'no date'}, ${found.status}\n${lines.join('\n') || 'Nothing on it yet.'}`,
+    data,
+  };
+}
+
+function registerCourtChanges(server: McpServer, kit: Toolkit): void {
+  /** A line's version changes with each edit, so it is read just before. */
+  const etag = async (court_id: number, line_id: number): Promise<string> => {
+    const lines = await fetchData<Row[]>(kit, 'listCourtLines', { params: { court_id } });
+    const line = lines.find((l) => l.line_id === line_id);
+    if (!line) throw new CallError(`Court ${court_id} has no line ${line_id}.`);
+    return line.etag;
+  };
+
+  server.registerTool(
+    'ork_reorder_court',
+    {
+      title: 'Reorder a court',
+      description: 'Set the running order of a court. List every line and note of it, top to bottom, with the ids from ork_get_court.',
+      inputSchema: z.object({
+        court_id: id('Court'),
+        order: z.array(z.object({ type: z.enum(['line', 'note']), id: id('Line or note') })).min(1).max(1000),
+      }),
+      annotations: WRITE,
+    },
+    ({ court_id, order }) =>
+      answerWith(async () => {
+        await fetchData(kit, 'reorderCourtLines', { params: { court_id }, body: { order } });
+        return court(kit, court_id);
+      }),
+  );
+
+  server.registerTool(
+    'ork_edit_court_line',
+    {
+      title: 'Edit an award on a court',
+      description: 'Change the citation or the officers\' private notes of one award on a court. An empty text clears it. The citation is published, so agree it with the user.',
+      inputSchema: z.object({
+        court_id: id('Court'),
+        line_id: id('Court line'),
+        citation: z.string().max(2000).optional(),
+        planning_notes: z.string().max(5000).optional(),
+      }),
+      annotations: WRITE,
+    },
+    ({ court_id, line_id, citation, planning_notes }) =>
+      answerWith(async () => {
+        if (citation === undefined && planning_notes === undefined) throw new CallError('Give a citation or planning_notes.');
+        await fetchData(kit, 'updateCourtLine', {
+          params: { court_id, line_id },
+          ifMatch: await etag(court_id, line_id),
+          body: {
+            ...defined({ public_comment: citation, notes: planning_notes }),
+            // Otherwise a cleared citation would be filled in from the recommendation again.
+            ...(citation !== undefined ? { public_comment_cleared: citation === '' } : {}),
+          },
+        });
+        return court(kit, court_id);
+      }),
+  );
+
+  server.registerTool(
+    'ork_remove_from_court',
+    {
+      title: 'Remove an item from a court',
+      description: 'Take one award or note off a court. The recommendation behind an award stays open. An award already given cannot be removed.',
+      inputSchema: z.object({ court_id: id('Court'), type: z.enum(['line', 'note']), id: id('Line or note') }),
+      annotations: WRITE,
+    },
+    ({ court_id, type, id: item }) =>
+      answerWith(async () => {
+        if (type === 'note') await kit.client.call(kit.catalog.get('deleteCourtNote'), { params: { court_id, court_note_id: item } });
+        else await kit.client.call(kit.catalog.get('deleteCourtLine'), { params: { court_id, line_id: item }, ifMatch: await etag(court_id, item) });
+        return court(kit, court_id);
+      }),
+  );
 }
 
 function clip(reason: string): string {

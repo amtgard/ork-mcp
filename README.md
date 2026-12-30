@@ -71,16 +71,29 @@ off unless you mean to use them.
 | `ork_list_award_holders` | Everyone with an award, by name, in all of Amtgard or one kingdom or park |
 | `ork_attendance_by_park` | Sign-ins or players per park per month, week, quarter or year |
 | `ork_list_recommendations` | Open award recommendations of a kingdom or park, to plan a court from |
+| `ork_find_game` | Park days with forecast, and events, near a place or your home park |
+| `ork_my_amtgard` | Your ladder awards, credits, dues, voting eligibility and RSVPs |
+| `ork_officer_checkup` | What needs an officer: new players who have not come back, dues about to end, wrong active marks, courts left open, recommendations that wait |
+| `ork_sign_in_sheet` † | Who is signed in at a park day or event |
+| `ork_get_court` † | A court and its running order |
 | `ork_whoami` | The signed-in player: home park and kingdom, offices, what they may change, and what the key allows |
 | `ork_find_operations`, `ork_describe_operation` | Look up any other API operation |
 | `ork_read` | Call an operation that changes nothing |
-| `ork_sign_in` * | Take attendance for several players at a park day or event |
+| `ork_sign_in` * † | Take attendance for several players at a park day or event |
+| `ork_correct_sign_in`, `ork_remove_sign_in` * | Change the class or credits of a sign-in, or delete it |
 | `ork_recommend` * | Recommend players for awards, in your name |
-| `ork_plan_court` * | Create a draft court with its running order, or add to one |
+| `ork_plan_court` * † | Create a draft court with its running order, or add to one |
+| `ork_reorder_court`, `ork_edit_court_line`, `ork_remove_from_court` * | Change what is on a court |
+| `ork_rsvp` * | Say that you are going to an event, or take it back |
 | `ork_create_survey` * | Create a draft survey with its pages, questions and conditions |
-| `ork_write` * | Call an operation that changes something |
+| `ork_write` * | Call an operation that changes something. Never on the hosted server |
 
-\* Only with `ORK_MCP_ENABLE_WRITES=1`.
+\* Only with `ORK_MCP_ENABLE_WRITES=1`, or on the hosted server when the player allowed changes.
+
+† Opens a screen in apps that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview): a sign-in
+sheet to tap regulars into, and a court to reorder and edit. Other apps show the text. The screens are in `views/`; they
+load nothing from outside and can only call the tools above. An app may not ask before a screen calls a tool, so a screen
+changes something only when the user taps, and removes only on a second tap.
 
 `ork_find_operations`, `ork_describe_operation`, `ork_read` and `ork_write` reach most of the API without a tool for each operation, which would crowd out everything else
 in the assistant's context. They are driven by `openapi.v2.json`, a copy of the ORK's own document, so a new endpoint
@@ -94,10 +107,15 @@ appears after `npm run sync-api` with no code here.
 | "Recommend Andy for a Rose for running the feast" | `players:read`, `recommendations:read`, `recommendations:write` |
 | "Draft a park survey about moving to Sundays" | `surveys:read`, `surveys:write` |
 | "Plan coronation court from our open recommendations" | `courts:read`, `courts:write`, `recommendations:read` |
+| "Open the sign-in sheet" | `attendance:read`, `attendance:write`, `players:read` |
+| "Where can I play near Denver this weekend?" | none; `account` for events |
+| "How close am I to my next Warrior? Can I vote?" | `players:read`; `players:sensitive` for the exact dues date |
+| "RSVP me to Coronation" | `rsvps:write` |
+| "What needs my attention at the park?" | `reports:read`, `courts:read`, `recommendations:read` |
 | "Everyone with a Paragon Color" | `explorers:run` |
 | "Sign-ins per park per month for the last year" | none |
 
-All but the last need an acting key. Taking attendance, surveys and courts also need its owner to be an officer (or
+All but the last, and finding a park day, need an acting key. Taking attendance, surveys, courts and the check-up also need its owner to be an officer (or
 event staff) with that authority in the ORK; anyone may recommend. Always add `account`: see below.
 
 - **Attendance** records nobody until every name is certain. Only the exact persona of one player seen at that park in
@@ -123,7 +141,8 @@ scopes *and* your own authority, never more than either. A change of office coun
 within five minutes.
 
 **Never available**, whatever the key allows: signing in and sessions, anything that takes a password, `admin:write`
-operations, the identity provider, answering surveys, file uploads and binary exports. The rules are in
+operations, the identity provider, answering surveys, file uploads and binary exports. Nor are players' conduct records,
+or their diets and allergies, which are health data. The rules are in
 `Catalog.#blocked` (`src/catalog.ts`).
 
 ## Develop
@@ -138,7 +157,8 @@ The API is developed in amtgard/ORK3. A weekly workflow fails when its document 
 
 `src/catalog.ts` reads the API document, `src/client.ts` makes the calls, `src/server.ts` defines the general tools.
 `src/hosted/` is the hosted server: `app.ts` routes, `oauth.ts` signs players in, `store.ts` keeps them signed in.
-The tools for one task are in `attendance.ts`, `surveys.ts`, `courts.ts` and `reports.ts`.
+The tools for one task are in `attendance.ts`, `surveys.ts`, `courts.ts`, `reports.ts`, `games.ts`, `mine.ts` and
+`checkup.ts`. `views.ts` serves the screens in `views/`.
 
 
 ## The hosted server
@@ -155,6 +175,9 @@ tools behind a sign-in, in a container beside the ORK on AWS. Players add `https
 
 Good to know:
 
+- It has no `ork_write`, and its `ork_read` keeps to GET, because the Claude directory takes no tool that can make any
+  change there is. What no other tool changes is changed on the ORK website.
+- Without a date, "today" goes by the longitude of the park, as the server's own clock is in another time zone.
 - Sign-ins return only to Claude or to a program on the player's own computer. `MCP_REDIRECT_URIS` adds others.
 - An access token lasts an hour, and a connection ends after 30 days without use. The ORK ends any session after
   180 days. The player then signs in again.
@@ -181,9 +204,15 @@ Good to know:
 
 7. **nginx**: `deploy/nginx.conf` as a site of its own, which the ORK's blue/green swap leaves alone.
 8. **Cloudflare**: no browser challenge for this host name, nor for its calls to `ork.amtgard.com/api/v2/*` and
-   `idp.amtgard.com/oauth/token`. Neither end can solve one.
+   `idp.amtgard.com/oauth/token`. Neither end can solve one. On 30 December 2026 `ork.amtgard.com/api/v2/ping` still
+   answered programs with such a challenge.
 
 `GET /healthz` answers when the server is up. The log names a player only by number.
+
+## Papers
+
+[docs/help.md](docs/help.md) is for players. [docs/privacy.md](docs/privacy.md) is a **draft** that Amtgard has yet to approve;
+publish it, with a contact, before inviting players.
 
 ## Not built yet
 

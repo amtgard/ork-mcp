@@ -11,6 +11,7 @@ FROM node:22-slim
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json openapi.v2.json ./
+COPY views views
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/build build
 RUN install -d -o node -g node -m 700 /data

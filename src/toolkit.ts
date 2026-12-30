@@ -35,6 +35,38 @@ export async function answer(run: () => Promise<string>): Promise<CallToolResult
   }
 }
 
+/** For a tool with a screen: the text is for the model, the data for the screen. */
+export async function answerWith(run: () => Promise<{ text: string; data: Row }>): Promise<CallToolResult> {
+  let data: Row | undefined;
+  const result = await answer(async () => {
+    const made = await run();
+    data = made.data;
+    return made.text;
+  });
+  return data ? { ...result, structuredContent: data } : result;
+}
+
+/** Headed lists, fetched side by side. One that is refused says so in its place, and the rest still arrive. */
+export async function sections(parts: Record<string, () => Promise<string[]>>): Promise<string> {
+  const texts = await Promise.all(
+    Object.entries(parts).map(async ([title, run]) => {
+      try {
+        const lines = await run();
+        return lines.length ? `${title}:\n${lines.map((line) => `- ${line}`).join('\n')}` : `${title}: none`;
+      } catch (error) {
+        if (!(error instanceof CallError)) throw error;
+        return { failed: `${title}: not available. ${error.message}`, error };
+      }
+    }),
+  );
+  const refused = texts.filter((t) => typeof t !== 'string');
+  if (refused.length === texts.length) throw refused[0]!.error;
+  return texts.map((t) => (typeof t === 'string' ? t : t.failed)).join('\n\n');
+}
+
+/** Where to do what no tool here does: the general tool, or the website for players of a hosted server, who lack it. */
+export const otherwise = ({ config }: Toolkit, operation: string) => (config.hosted ? 'do it on the ORK website' : `use ork_write with ${operation}`);
+
 export function refuse(text: string): CallToolResult {
   return { content: [{ type: 'text', text }], isError: true };
 }

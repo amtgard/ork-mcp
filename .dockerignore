@@ -5,3 +5,4 @@
 !tsconfig.build.json
 !openapi.v2.json
 !src
+!views
