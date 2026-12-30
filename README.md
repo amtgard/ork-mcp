@@ -16,6 +16,8 @@ ORK API v2 over HTTPS. It has no database access and adds no authority: the API 
 
 How that works out: the ORK's API decides what each caller may see. A hosted player acts through their own sign-in, and a
 local one through a key issued to them; the hosted server's own key gives nobody an officer's view.
+So a player can reach their own private details, and an officer what the ORK shows officers, each only through their own
+sign-in or key.
 
 ## Set up
 
